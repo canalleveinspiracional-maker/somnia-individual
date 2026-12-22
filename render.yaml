@@ -2,11 +2,13 @@ databases:
   - name: somnia-individual-db
     databaseName: somnia_individual
     user: somnia_individual
+    plan: free
 
 services:
   - type: web
     name: somnia-individual
     env: node
+    plan: free
     buildCommand: npm ci
     startCommand: npm start
     envVars:
