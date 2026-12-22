@@ -13,7 +13,7 @@
       <h1>Somnia</h1>
       <p class="sub">Seu diário de sonhos com reflexão guiada.</p>
       <p class="muted" style="font-size:13px;margin-bottom:20px">
-        Não é terapia, diagnóstico ou previsão. Somente para maiores de 18 anos.
+        Não é terapia, diagnóstico ou previsão. Somente para maiores de 18 anos. Seus sonhos são seus — você pode exportar ou apagar tudo a qualquer momento.
       </p>
       <div id="login-panel" class="panel stack">
         <h2>Entrar</h2>
@@ -27,6 +27,8 @@
       <div id="register-panel" class="panel stack" style="display:none">
         <h2>Criar conta</h2>
         <form id="registerForm" class="stack">
+          <label class="checkbox"><input type="checkbox" name="age18" required/> Confirmo que tenho 18 anos ou mais</label>
+          <label class="checkbox"><input type="checkbox" name="terms" required/> Entendo que a Somnia não é terapia, diagnóstico nem orientação clínica</label>
           <label>Nome<input type="text" name="displayName" required maxlength="80"/></label>
           <label>Email<input type="email" name="email" required/></label>
           <label>Senha (mín. 8 caracteres)<input type="password" name="password" required minlength="8"/></label>

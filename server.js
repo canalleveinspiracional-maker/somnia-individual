@@ -383,7 +383,7 @@ const server = http.createServer(async (req, res) => {
     // POST /api/dreams/:id/read
     const dreamReadMatch = pathname.match(/^\/api\/dreams\/([A-Za-z0-9_-]+)\/read$/);
     if (dreamReadMatch && method === "POST") {
-      if (rateLimit("read:" + ip, 20, 3_600_000)) return err(429, "Limite de leituras por hora atingido.");
+      if (rateLimit("read:" + ip, 15, 30 * 24 * 3_600_000)) return err(429, "Você atingiu o limite de 15 leituras do beta. Entre em contato para saber mais.");
       const session = await requireAuth(cookies);
       if (!session) return err(401, "Autenticação necessária.");
       const dream = await getDream(dreamReadMatch[1], session.uid);
@@ -404,6 +404,25 @@ const server = http.createServer(async (req, res) => {
       const reading = await getReading(dream.id, session.uid);
       if (!reading) return err(404, "Nenhuma leitura encontrada.");
       return json(200, { interpretation: reading.interpretation, mode: reading.mode, model: reading.model, usage: reading.usage, created_at: reading.created_at });
+    }
+
+
+    // GET /api/account/export
+    if (pathname === "/api/account/export" && method === "GET") {
+      const session = await requireAuth(cookies);
+      if (!session) return err(401, "Autenticação necessária.");
+      const dreams = await getUserDreams(session.uid, 500);
+      // Export as JSON
+      const exportData = {
+        exportedAt: new Date().toISOString(),
+        user: { email: session.email, name: session.display_name },
+        dreams: dreams.map(d => ({ date: d.date, title: d.title, text: d.text, context: d.context, is_origin: d.is_origin })),
+        note: "Este arquivo contém todos os seus registros na Somnia. Guarde em lugar seguro.",
+      };
+      setSec(res, true);
+      res.setHeader("Content-Disposition", 'attachment; filename="somnia-meu-diario.json"');
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(exportData, null, 2));
     }
 
     // DELETE /api/account
