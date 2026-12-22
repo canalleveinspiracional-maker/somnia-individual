@@ -1,0 +1,24 @@
+databases:
+  - name: somnia-individual-db
+    databaseName: somnia_individual
+    user: somnia_individual
+
+services:
+  - type: web
+    name: somnia-individual
+    env: node
+    buildCommand: npm ci
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SOMNIA_MODEL
+        value: gpt-4o-mini
+      - key: DATABASE_URL
+        fromDatabase:
+          name: somnia-individual-db
+          property: connectionString
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: SOMNIA_SESSION_SECRET
+        generateValue: true

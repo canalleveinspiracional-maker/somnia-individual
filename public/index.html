@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Somnia — Diário de Sonhos</title>
+  <link rel="stylesheet" href="/styles.css"/>
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- Login / Registro -->
+    <div id="auth-screen" class="workspace wide" style="max-width:420px;margin:60px auto">
+      <h1>Somnia</h1>
+      <p class="sub">Seu diário de sonhos com reflexão guiada.</p>
+      <p class="muted" style="font-size:13px;margin-bottom:20px">
+        Não é terapia, diagnóstico ou previsão. Somente para maiores de 18 anos.
+      </p>
+      <div id="login-panel" class="panel stack">
+        <h2>Entrar</h2>
+        <form id="loginForm" class="stack">
+          <label>Email<input type="email" name="email" required/></label>
+          <label>Senha<input type="password" name="password" required/></label>
+          <button type="submit">Entrar</button>
+        </form>
+        <p class="muted" style="font-size:13px;text-align:center">Não tem conta? <a href="#" id="showRegister">Cadastrar</a></p>
+      </div>
+      <div id="register-panel" class="panel stack" style="display:none">
+        <h2>Criar conta</h2>
+        <form id="registerForm" class="stack">
+          <label>Nome<input type="text" name="displayName" required maxlength="80"/></label>
+          <label>Email<input type="email" name="email" required/></label>
+          <label>Senha (mín. 8 caracteres)<input type="password" name="password" required minlength="8"/></label>
+          <button type="submit">Criar conta</button>
+        </form>
+        <p class="muted" style="font-size:13px;text-align:center"><a href="#" id="showLogin">Voltar ao login</a></p>
+      </div>
+    </div>
+    <!-- App principal -->
+    <div id="main-screen" style="display:none">
+      <div class="sidebar">
+        <div>
+          <p class="eyebrow">Somnia</p>
+          <h1 id="userName" style="font-size:28px">—</h1>
+          <p class="sub">diário de sonhos</p>
+        </div>
+        <button id="newDreamBtn" style="margin-top:8px">+ Novo sonho</button>
+        <div id="dreamList" class="list" style="flex:1;overflow:auto"></div>
+        <div>
+          <button id="logoutBtn" class="muted" style="font-size:12px;background:none;border:none;cursor:pointer">Sair</button>
+        </div>
+        <p class="muted" style="font-size:11px;line-height:1.4">Esta leitura é gerada por IA para reflexão pessoal. Não substitui terapia. <a href="#">Privacidade</a></p>
+      </div>
+      <div class="workspace">
+        <div id="dream-form-panel" class="panel" style="display:none">
+          <h2>Novo sonho</h2>
+          <form id="dreamForm" class="dream-form">
+            <div class="grid two">
+              <label>Data<input type="date" name="date"/></label>
+              <label>Título (opcional)<input type="text" name="title" maxlength="120"/></label>
+            </div>
+            <label class="checkbox"><input type="checkbox" name="isOrigin"/> Marcar como sonho principal do mês</label>
+            <label>Sonho<textarea name="text" rows="8" placeholder="Escreva o sonho com o máximo de detalhes que lembrar (mínimo 20 caracteres)." required></textarea></label>
+            <label>Como você se sentiu ao acordar?<textarea name="context" rows="2" placeholder="Opcional: emoção, preocupação, momento de vida."></textarea></label>
+            <div class="actions">
+              <button type="submit">Salvar e gerar reflexão</button>
+              <button type="button" id="cancelDreamBtn">Cancelar</button>
+            </div>
+          </form>
+        </div>
+        <div id="reading-panel" class="panel" style="display:none">
+          <h2 id="dreamTitle">—</h2>
+          <div id="readingLoading" class="muted" style="display:none">Organizando seu relato e gerando reflexão…</div>
+          <article id="readingContent" class="reading muted">Selecione um sonho para ver ou gerar a reflexão.</article>
+        </div>
+        <div id="empty-panel" class="panel">
+          <p class="muted">Bem-vinda. Registre seu primeiro sonho para começar.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast" style="display:none"></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
