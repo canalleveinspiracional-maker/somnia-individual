@@ -324,7 +324,7 @@ async function callOpenAI(messages) {
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + OPENAI_API_KEY },
-    body: JSON.stringify({ model: MODEL, messages, max_tokens: 2000 }),
+    body: JSON.stringify({ model: MODEL, messages, max_tokens: 3500 }),
   });
   if (!res.ok) throw new Error("openai_error_" + res.status);
   return res.json();
@@ -339,12 +339,10 @@ function simulateReading(dreamText) {
 }
 
 async function generateReading(user, dream, history) {
-  const histText = history.length > 0
-    ? "\n\nSonhos anteriores desta usuária (somente como contexto):\n" + history.map(d => `- ${d.date || ""}: ${d.title || ""} — ${d.text.slice(0,200)}`).join("\n")
-    : "";
+  const firstName = String(user.display_name || user.name || "").trim().split(/\s+/)[0] || "não informado";
   const messages = [
     { role: "system", content: SYSTEM_PROMPT + "\n\n" + BASE_PROMPT },
-    { role: "user", content: `Sonho:\n${dream.text}\nContexto ao acordar: ${dream.context || "não informado"}\nEmoções: ${dream.emotions || "não informadas"}${histText}` },
+    { role: "user", content: `Nome da usuária: ${firstName}\n\nSonho atual (analise isoladamente):\n${dream.text}\n\nContexto ao acordar: ${dream.context || "não informado"}\nEmoções relatadas: ${dream.emotions || "não informadas"}` },
   ];
   const data = SIMULATED ? simulateReading(dream.text) : await callOpenAI(messages);
   const interpretation = data.choices[0].message.content;

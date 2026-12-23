@@ -288,6 +288,16 @@ button:disabled {
 .reading h2 { margin: 20px 0 8px; font-size: 17px; }
 .reading strong { font-weight: 700; }
 
+.reading-actions {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding-top: 16px;
+}
+
+.reading-actions button {
+  width: auto;
+}
+
 h3 {
   margin: 8px 0 0;
   font-size: 16px;

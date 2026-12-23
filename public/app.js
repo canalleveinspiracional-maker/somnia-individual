@@ -65,12 +65,14 @@ async function openDream(id) {
   document.getElementById("dreamTitle").textContent = state.currentDream.title || "Sonho";
   document.getElementById("readingContent").textContent = "Carregando…";
   document.getElementById("readingLoading").style.display = "none";
+  document.getElementById("regenerateReadingBtn").style.display = "none";
   document.getElementById("reading-panel").style.display = "block";
   document.getElementById("empty-panel").style.display = "none";
   document.getElementById("dream-form-panel").style.display = "none";
   try {
     const r = await api("GET", `/api/dreams/${id}/reading`);
     document.getElementById("readingContent").innerHTML = renderMarkdown(r.interpretation);
+    document.getElementById("regenerateReadingBtn").style.display = "inline-flex";
   } catch {
     document.getElementById("readingContent").innerHTML = `<button id="genBtn">Gerar reflexão</button>`;
     document.getElementById("genBtn").onclick = () => generateReading(id);
@@ -84,9 +86,17 @@ async function generateReading(id) {
   try {
     const r = await api("POST", `/api/dreams/${id}/read`, {});
     content.innerHTML = renderMarkdown(r.interpretation);
+    document.getElementById("regenerateReadingBtn").style.display = "inline-flex";
   } catch (e) { toast(e.message, true); content.textContent = "Não foi possível gerar a reflexão."; }
   finally { content.style.display = "block"; loading.style.display = "none"; }
 }
+
+document.getElementById("regenerateReadingBtn").addEventListener("click", async () => {
+  if (!state.currentDream) return;
+  const ok = confirm("Gerar uma nova leitura com a calibração atual? A leitura anterior continuará preservada no histórico interno.");
+  if (!ok) return;
+  await generateReading(state.currentDream.id);
+});
 
 document.getElementById("loginForm").addEventListener("submit", async e => {
   e.preventDefault();
