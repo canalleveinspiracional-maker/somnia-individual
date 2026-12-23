@@ -22,6 +22,8 @@
           <label>Senha<input type="password" name="password" required/></label>
           <button type="submit">Entrar</button>
         </form>
+        <p class="muted" style="font-size:13px;text-align:center"><a href="#" id="showForgot">Esqueci minha senha</a></p>
+        <p class="muted" style="font-size:13px;text-align:center"><a href="#" id="showResend">Reenviar confirmação de e-mail</a></p>
         <p class="muted" style="font-size:13px;text-align:center">Não tem conta? <a href="#" id="showRegister">Cadastrar</a></p>
       </div>
       <div id="register-panel" class="panel stack" style="display:none">
@@ -36,6 +38,29 @@
         </form>
         <p class="muted" style="font-size:13px;text-align:center"><a href="#" id="showLogin">Voltar ao login</a></p>
       </div>
+      <div id="forgot-panel" class="panel stack" style="display:none">
+        <h2>Recuperar senha</h2>
+        <form id="forgotForm" class="stack">
+          <label>Email<input type="email" name="email" required/></label>
+          <button type="submit">Enviar instruções</button>
+        </form>
+        <p class="muted" style="font-size:13px;text-align:center"><a href="#" class="backLogin">Voltar ao login</a></p>
+      </div>
+      <div id="resend-panel" class="panel stack" style="display:none">
+        <h2>Reenviar confirmação</h2>
+        <form id="resendForm" class="stack">
+          <label>Email<input type="email" name="email" required/></label>
+          <button type="submit">Reenviar confirmação</button>
+        </form>
+        <p class="muted" style="font-size:13px;text-align:center"><a href="#" class="backLogin">Voltar ao login</a></p>
+      </div>
+      <div id="reset-panel" class="panel stack" style="display:none">
+        <h2>Criar nova senha</h2>
+        <form id="resetForm" class="stack">
+          <label>Nova senha (mín. 8 caracteres)<input type="password" name="password" required minlength="8"/></label>
+          <button type="submit">Salvar nova senha</button>
+        </form>
+      </div>
     </div>
     <!-- App principal -->
     <div id="main-screen" style="display:none">
@@ -48,6 +73,8 @@
         <button id="newDreamBtn" style="margin-top:8px">+ Novo sonho</button>
         <div id="dreamList" class="list" style="flex:1;overflow:auto"></div>
         <div>
+          <button id="exportEmailBtn" class="muted" style="font-size:12px;background:none;border:none;cursor:pointer">Enviar cópia do último mês por e-mail</button>
+          <button id="deleteAccountBtn" class="muted" style="font-size:12px;background:none;border:none;cursor:pointer;color:#9c3f46">Excluir conta e dados</button>
           <button id="logoutBtn" class="muted" style="font-size:12px;background:none;border:none;cursor:pointer">Sair</button>
         </div>
         <p class="muted" style="font-size:11px;line-height:1.4">Esta leitura é gerada por IA para reflexão pessoal. Não substitui terapia. <a href="#">Privacidade</a></p>

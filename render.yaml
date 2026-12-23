@@ -22,5 +22,11 @@ services:
           property: connectionString
       - key: OPENAI_API_KEY
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: Somnia <somnia@canalleve.tech>
+      - key: APP_URL
+        value: https://somnia-individual.onrender.com
       - key: SOMNIA_SESSION_SECRET
         generateValue: true

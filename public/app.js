@@ -81,16 +81,68 @@ document.getElementById("registerForm").addEventListener("submit", async e => {
   e.preventDefault();
   const fd = new FormData(e.target);
   try {
-    await api("POST", "/api/register", { email: fd.get("email"), password: fd.get("password"), displayName: fd.get("displayName") });
-    toast("Conta criada. Entrando…");
-    await api("POST", "/api/login", { email: fd.get("email"), password: fd.get("password") });
-    await loadMe();
+    const result = await api("POST", "/api/register", { email: fd.get("email"), password: fd.get("password"), displayName: fd.get("displayName") });
+    if (result.verificationRequired) {
+      if (result.emailSent) {
+        toast("Conta criada. Confira seu e-mail para ativá-la.");
+        showAuthPanel("login-panel");
+      } else {
+        toast("Conta criada, mas o e-mail não saiu. Solicite um novo envio.", true);
+        showAuthPanel("resend-panel");
+        document.querySelector('#resendForm input[name="email"]').value = fd.get("email");
+      }
+      e.target.reset();
+    } else {
+      toast("Conta criada. Entrando…");
+      await api("POST", "/api/login", { email: fd.get("email"), password: fd.get("password") });
+      await loadMe();
+    }
   } catch (err) { toast(err.message, true); }
 });
 
-document.getElementById("showRegister").addEventListener("click", e => { e.preventDefault(); document.getElementById("login-panel").style.display="none"; document.getElementById("register-panel").style.display="block"; });
-document.getElementById("showLogin").addEventListener("click", e => { e.preventDefault(); document.getElementById("register-panel").style.display="none"; document.getElementById("login-panel").style.display="block"; });
+function showAuthPanel(id) {
+  ["login-panel", "register-panel", "forgot-panel", "resend-panel", "reset-panel"].forEach(x => document.getElementById(x).style.display = x === id ? "block" : "none");
+}
+document.getElementById("showRegister").addEventListener("click", e => { e.preventDefault(); showAuthPanel("register-panel"); });
+document.getElementById("showLogin").addEventListener("click", e => { e.preventDefault(); showAuthPanel("login-panel"); });
+document.getElementById("showForgot").addEventListener("click", e => { e.preventDefault(); showAuthPanel("forgot-panel"); });
+document.getElementById("showResend").addEventListener("click", e => { e.preventDefault(); showAuthPanel("resend-panel"); });
+document.querySelectorAll(".backLogin").forEach(el => el.addEventListener("click", e => { e.preventDefault(); showAuthPanel("login-panel"); }));
+
+document.getElementById("forgotForm").addEventListener("submit", async e => {
+  e.preventDefault(); const fd = new FormData(e.target);
+  try { const r = await api("POST", "/api/request-password-reset", { email: fd.get("email") }); toast(r.message); showAuthPanel("login-panel"); }
+  catch (err) { toast(err.message, true); }
+});
+
+document.getElementById("resendForm").addEventListener("submit", async e => {
+  e.preventDefault(); const fd = new FormData(e.target);
+  try { const r = await api("POST", "/api/resend-verification", { email: fd.get("email") }); toast(r.message); showAuthPanel("login-panel"); }
+  catch (err) { toast(err.message, true); }
+});
+
+document.getElementById("resetForm").addEventListener("submit", async e => {
+  e.preventDefault(); const fd = new FormData(e.target); const token = new URLSearchParams(location.search).get("reset");
+  try {
+    await api("POST", "/api/reset-password", { token, password: fd.get("password") });
+    history.replaceState({}, "", "/"); toast("Senha atualizada. Entre com a nova senha."); showAuthPanel("login-panel");
+  } catch (err) { toast(err.message, true); }
+});
 document.getElementById("logoutBtn").addEventListener("click", async () => { await api("POST", "/api/logout"); location.reload(); });
+document.getElementById("exportEmailBtn").addEventListener("click", async () => {
+  try { await api("POST", "/api/account/export-email", {}); toast("Arquivo do último mês enviado para seu e-mail."); }
+  catch (err) { toast(err.message, true); }
+});
+document.getElementById("deleteAccountBtn").addEventListener("click", async () => {
+  const ok = confirm("Esta ação apaga imediatamente sua conta, sonhos e leituras. Não poderá ser desfeita. Se quiser uma cópia do último mês, cancele agora e use o botão de envio por e-mail. Deseja excluir tudo?");
+  if (!ok) return;
+  const typed = prompt('Para confirmar, digite EXCLUIR');
+  if (typed !== "EXCLUIR") return toast("Exclusão cancelada.");
+  const password = prompt("Digite sua senha atual para confirmar a exclusão definitiva:");
+  if (!password) return toast("Exclusão cancelada.");
+  try { await api("DELETE", "/api/account", { password }); location.reload(); }
+  catch (err) { toast(err.message, true); }
+});
 document.getElementById("newDreamBtn").addEventListener("click", () => { document.getElementById("dream-form-panel").style.display="block"; document.getElementById("reading-panel").style.display="none"; document.getElementById("empty-panel").style.display="none"; });
 document.getElementById("cancelDreamBtn").addEventListener("click", () => { document.getElementById("dream-form-panel").style.display="none"; document.getElementById("empty-panel").style.display="block"; });
 
@@ -107,5 +159,11 @@ document.getElementById("dreamForm").addEventListener("submit", async e => {
   } catch (err) { toast(err.message, true); }
 });
 
-// Auto-load
-loadMe();
+// Auto-load / links de e-mail
+const params = new URLSearchParams(location.search);
+if (params.get("reset")) showAuthPanel("reset-panel");
+else {
+  loadMe();
+  if (params.get("verified") === "1") { history.replaceState({}, "", "/"); setTimeout(() => toast("E-mail confirmado. Agora você pode entrar."), 100); }
+  if (params.get("verified") === "invalid") { history.replaceState({}, "", "/"); setTimeout(() => toast("Link de confirmação inválido ou expirado.", true), 100); }
+}

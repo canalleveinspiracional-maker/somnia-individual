@@ -44,3 +44,22 @@ test("isolamento: usuária A não vê sonho de usuária B", async () => {
   const readB = await req("POST", `/api/dreams/${dA.data.id}/read`, {}, ckB);
   assert.equal(readB.status, 404, "Usuária B não deve acessar sonho de A");
 });
+
+test("recuperação não revela se o email existe", async () => {
+  const r = await req("POST", "/api/request-password-reset", { email: `inexistente+${Date.now()}@test.test` });
+  assert.equal(r.status, 200);
+  assert.match(r.data.message, /cadastrado/i);
+});
+
+test("exclusão exige senha atual", async () => {
+  const email = `delete+${Date.now()}@test.test`;
+  await req("POST", "/api/register", { email, password: "senha-correta-123", displayName: "Excluir" });
+  const login = await req("POST", "/api/login", { email, password: "senha-correta-123" });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const denied = await req("DELETE", "/api/account", { password: "senha-errada" }, cookie);
+  assert.equal(denied.status, 403);
+  assert.equal((await req("GET", "/api/me", null, cookie)).status, 200);
+  const deleted = await req("DELETE", "/api/account", { password: "senha-correta-123" }, cookie);
+  assert.equal(deleted.status, 200);
+  assert.equal((await req("GET", "/api/me", null, cookie)).status, 401);
+});

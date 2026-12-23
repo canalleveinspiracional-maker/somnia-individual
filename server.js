@@ -14,6 +14,10 @@ const DATABASE_URL    = process.env.DATABASE_URL || "";
 const OPENAI_API_KEY  = process.env.OPENAI_API_KEY || "";
 const SESSION_SECRET  = process.env.SOMNIA_SESSION_SECRET || "";
 const MODEL           = process.env.SOMNIA_MODEL || "gpt-4o-mini";
+const RESEND_API_KEY  = process.env.RESEND_API_KEY || "";
+const EMAIL_FROM      = process.env.EMAIL_FROM || "";
+const APP_URL         = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+const EMAIL_ENABLED   = Boolean(RESEND_API_KEY && EMAIL_FROM);
 const USE_POSTGRES    = Boolean(DATABASE_URL);
 const SIMULATED       = !OPENAI_API_KEY;
 const __dirname       = path.dirname(new URL(import.meta.url).pathname);
@@ -24,6 +28,9 @@ if (IS_PROD) {
   if (!DATABASE_URL) throw new Error("Missing DATABASE_URL");
   if (!OPENAI_API_KEY) throw new Error("Missing OPENAI_API_KEY");
   if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error("Missing SOMNIA_SESSION_SECRET (min 32 chars)");
+  // Email optional for beta; warn but do not throw if Resend is not configured.
+  if (!EMAIL_ENABLED) console.warn("[warn] RESEND_API_KEY/EMAIL_FROM not set; e-mail flows disabled.");
+  if (APP_URL && !APP_URL.startsWith("https://")) console.warn("[warn] APP_URL is not HTTPS:", APP_URL);
   if (SIMULATED) throw new Error("Simulated mode not allowed in production");
 }
 
@@ -70,6 +77,9 @@ function verifyCookie(signed) {
 const rateMap = new Map();
 function rateLimit(key, limit, windowMs) {
   const now = Date.now();
+  if (rateMap.size > 10_000) {
+    for (const [k, v] of rateMap) if (now > v.reset) rateMap.delete(k);
+  }
   let entry = rateMap.get(key);
   if (!entry || now > entry.reset) entry = { count: 0, reset: now + windowMs };
   entry.count++;
@@ -85,8 +95,10 @@ if (USE_POSTGRES) {
 }
 
 function readDb() {
-  if (!fs.existsSync(DATA_FILE)) return { users: [], sessions: [], dreams: [], readings: [] };
-  return JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
+  if (!fs.existsSync(DATA_FILE)) return { users: [], sessions: [], dreams: [], readings: [], authTokens: [] };
+  const db = JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
+  db.authTokens ||= [];
+  return db;
 }
 function writeDb(db) {
   fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
@@ -119,10 +131,27 @@ async function initPostgres() {
       created_at TIMESTAMPTZ DEFAULT NOW(),
       FOREIGN KEY (dream_id) REFERENCES dreams(id)
     );
+    CREATE TABLE IF NOT EXISTS auth_tokens (
+      id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      purpose TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW(),
+      used_at TIMESTAMPTZ
+    );
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW()
+    );
     CREATE INDEX IF NOT EXISTS idx_dreams_user ON dreams(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_user ON readings(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash);
+    CREATE INDEX IF NOT EXISTS idx_auth_tokens_hash ON auth_tokens(token_hash);
   `);
+  // Add verified_at to existing tables that predate this column.
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ");
+  // One-time backfill: mark only pre-existing accounts as verified so they aren't locked out.
+  const migration = await pool.query("INSERT INTO schema_migrations(id) VALUES('email-verification-v1') ON CONFLICT DO NOTHING RETURNING id");
+  if (migration.rowCount) {
+    await pool.query("UPDATE users SET verified_at=COALESCE(verified_at,created_at) WHERE created_at < NOW()");
+  }
 }
 
 // ── auth helpers ───────────────────────────────────────────────────────────────
@@ -135,11 +164,86 @@ async function getUserByEmail(email) {
 }
 async function createUser(id, email, passwordHash, displayName) {
   if (pool) {
-    await pool.query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,$2,$3,$4)",
-      [id, email.toLowerCase(), passwordHash, displayName]);
+    await pool.query("INSERT INTO users(id,email,password_hash,display_name,verified_at) VALUES($1,$2,$3,$4,$5)",
+      [id, email.toLowerCase(), passwordHash, displayName, EMAIL_ENABLED ? null : new Date()]);
     return;
   }
-  const db = readDb(); db.users.push({ id, email: email.toLowerCase(), password_hash: passwordHash, display_name: displayName, status: "active", created_at: new Date().toISOString() }); writeDb(db);
+  const now = new Date().toISOString();
+  const db = readDb(); db.users.push({ id, email: email.toLowerCase(), password_hash: passwordHash, display_name: displayName, status: "active", created_at: now, verified_at: EMAIL_ENABLED ? null : now }); writeDb(db);
+}
+
+async function createAuthToken(userId, purpose, ttlMs) {
+  const raw = tokenRaw();
+  const rec = { id: uid(), user_id: userId, purpose, token_hash: tokenHash(raw), expires_at: new Date(Date.now() + ttlMs) };
+  if (pool) {
+    await pool.query("DELETE FROM auth_tokens WHERE user_id=$1 AND purpose=$2 AND used_at IS NULL", [userId, purpose]);
+    await pool.query("INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at) VALUES($1,$2,$3,$4,$5)", [rec.id, rec.user_id, rec.purpose, rec.token_hash, rec.expires_at]);
+  } else {
+    const db = readDb();
+    db.authTokens = db.authTokens.filter(t => !(t.user_id === userId && t.purpose === purpose && !t.used_at));
+    db.authTokens.push({ ...rec, expires_at: rec.expires_at.toISOString(), created_at: new Date().toISOString() }); writeDb(db);
+  }
+  return raw;
+}
+
+async function consumeAuthToken(raw, purpose) {
+  const hash = tokenHash(raw || "");
+  if (pool) {
+    const { rows } = await pool.query("UPDATE auth_tokens SET used_at=NOW() WHERE token_hash=$1 AND purpose=$2 AND used_at IS NULL AND expires_at>NOW() RETURNING user_id", [hash, purpose]);
+    return rows[0]?.user_id || null;
+  }
+  const db = readDb();
+  const rec = db.authTokens.find(t => t.token_hash === hash && t.purpose === purpose && !t.used_at && new Date(t.expires_at) > new Date());
+  if (!rec) return null;
+  rec.used_at = new Date().toISOString(); writeDb(db); return rec.user_id;
+}
+
+async function markUserVerified(userId) {
+  if (pool) return pool.query("UPDATE users SET verified_at=COALESCE(verified_at,NOW()) WHERE id=$1", [userId]);
+  const db = readDb(); const u = db.users.find(x => x.id === userId); if (u) u.verified_at ||= new Date().toISOString(); writeDb(db);
+}
+
+async function updatePassword(userId, passwordHash) {
+  if (pool) {
+    await pool.query("UPDATE users SET password_hash=$1 WHERE id=$2", [passwordHash, userId]);
+    await pool.query("UPDATE user_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", [userId]);
+    return;
+  }
+  const db = readDb(); const u = db.users.find(x => x.id === userId); if (u) u.password_hash = passwordHash;
+  db.sessions.forEach(s => { if (s.user_id === userId && !s.revoked_at) s.revoked_at = new Date().toISOString(); }); writeDb(db);
+}
+
+async function resetPasswordWithToken(raw, passwordHash) {
+  if (!pool) {
+    const userId = await consumeAuthToken(raw, "reset");
+    if (!userId) return false;
+    await updatePassword(userId, passwordHash);
+    return true;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query("UPDATE auth_tokens SET used_at=NOW() WHERE token_hash=$1 AND purpose='reset' AND used_at IS NULL AND expires_at>NOW() RETURNING user_id", [tokenHash(raw || "")]);
+    if (!rows[0]) { await client.query("ROLLBACK"); return false; }
+    await client.query("UPDATE users SET password_hash=$1 WHERE id=$2", [passwordHash, rows[0].user_id]);
+    await client.query("UPDATE user_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", [rows[0].user_id]);
+    await client.query("COMMIT");
+    return true;
+  } catch (e) {
+    await client.query("ROLLBACK");
+    throw e;
+  } finally { client.release(); }
+}
+
+async function sendEmail({ to, subject, html, attachments=[] }) {
+  if (!EMAIL_ENABLED) return { simulated: true };
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
+    body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html, attachments }),
+  });
+  if (!response.ok) throw new Error(`resend_error_${response.status}`);
+  return response.json();
 }
 async function createSession(id, userId, tokenHash, expiresAt) {
   if (pool) {
@@ -288,6 +392,7 @@ const server = http.createServer(async (req, res) => {
   const method = req.method;
   const cookies = parseCookies(req.headers.cookie);
   const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown";
+  const cookieSecurity = IS_PROD ? "; Secure" : "";
 
   function json(status, data) {
     setSec(res, true);
@@ -297,8 +402,14 @@ const server = http.createServer(async (req, res) => {
   function err(status, msg) { return json(status, { error: msg }); }
 
   try {
+    // Reject browser writes initiated by a different origin.
+    if (IS_PROD && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+      const origin = req.headers.origin;
+      if (origin !== undefined && origin !== new URL(APP_URL).origin) return err(403, "Origem não permitida.");
+    }
+
     // Static files
-    if (method === "GET" && !pathname.startsWith("/api/")) {
+    if (method === "GET" && !pathname.startsWith("/api/") && pathname !== "/healthz") {
       const filePath = pathname === "/" ? "/index.html" : pathname;
       const abs = path.join(__dirname, "public", path.normalize(filePath).replace(/^\/+/, ""));
       if (!abs.startsWith(path.join(__dirname, "public"))) return err(403, "Forbidden");
@@ -329,7 +440,70 @@ const server = http.createServer(async (req, res) => {
       if (await getUserByEmail(email)) return err(409, "Este email já está cadastrado.");
       const id = uid();
       await createUser(id, email, scryptHash(password), name);
-      return json(201, { ok: true });
+      let emailSent = !EMAIL_ENABLED;
+      if (EMAIL_ENABLED) {
+        const token = await createAuthToken(id, "verify", 24 * 3600_000);
+        const link = `${APP_URL}/api/verify-email?token=${encodeURIComponent(token)}`;
+        try {
+          await sendEmail({
+            to: email,
+            subject: "Confirme seu e-mail na Somnia",
+            html: `<p>Olá, ${escapeHtml(name)}.</p><p>Confirme seu e-mail para ativar sua conta na Somnia:</p><p><a href="${escapeHtml(link)}">Confirmar meu e-mail</a></p><p>Este link expira em 24 horas. Se você não criou esta conta, ignore esta mensagem.</p>`,
+          });
+          emailSent = true;
+        } catch (e) { console.error("[email] verification send failed", e.message); }
+      }
+      return json(201, { ok: true, verificationRequired: EMAIL_ENABLED, emailSent });
+    }
+
+    // GET /api/verify-email?token=...
+    if (pathname === "/api/verify-email" && method === "GET") {
+      const userId = await consumeAuthToken(url.searchParams.get("token") || "", "verify");
+      if (!userId) {
+        res.writeHead(302, { Location: "/?verified=invalid" }); return res.end();
+      }
+      await markUserVerified(userId);
+      res.writeHead(302, { Location: "/?verified=1" }); return res.end();
+    }
+
+    // POST /api/resend-verification
+    if (pathname === "/api/resend-verification" && method === "POST") {
+      if (rateLimit("resend-verify:" + ip, 3, 15 * 60_000)) return err(429, "Aguarde antes de solicitar outro e-mail.");
+      const body = await readBody(req, 4096);
+      const emailKey = tokenHash(String(body.email || "").trim().toLowerCase());
+      if (rateLimit("resend-verify-email:" + emailKey, 3, 60 * 60_000)) return json(200, { ok: true, message: "Se a conta estiver pendente, enviaremos uma nova confirmação." });
+      const user = await getUserByEmail(body.email || "");
+      if (user && !user.verified_at && EMAIL_ENABLED) {
+        const token = await createAuthToken(user.id, "verify", 24 * 3600_000);
+        const link = `${APP_URL}/api/verify-email?token=${encodeURIComponent(token)}`;
+        await sendEmail({ to: user.email, subject: "Confirme seu e-mail na Somnia", html: `<p>Confirme seu e-mail:</p><p><a href="${escapeHtml(link)}">Confirmar meu e-mail</a></p><p>Este link expira em 24 horas.</p>` });
+      }
+      return json(200, { ok: true, message: "Se a conta estiver pendente, enviaremos uma nova confirmação." });
+    }
+
+    // POST /api/request-password-reset
+    if (pathname === "/api/request-password-reset" && method === "POST") {
+      if (rateLimit("reset-request:" + ip, 3, 15 * 60_000)) return err(429, "Aguarde antes de solicitar outro e-mail.");
+      const body = await readBody(req, 4096);
+      const emailKey = tokenHash(String(body.email || "").trim().toLowerCase());
+      if (rateLimit("reset-request-email:" + emailKey, 3, 60 * 60_000)) return json(200, { ok: true, message: "Se esse e-mail estiver cadastrado, enviaremos as instruções." });
+      const user = await getUserByEmail(body.email || "");
+      if (user && EMAIL_ENABLED) {
+        const token = await createAuthToken(user.id, "reset", 60 * 60_000);
+        const link = `${APP_URL}/?reset=${encodeURIComponent(token)}`;
+        await sendEmail({ to: user.email, subject: "Redefina sua senha da Somnia", html: `<p>Recebemos uma solicitação para redefinir sua senha.</p><p><a href="${escapeHtml(link)}">Criar nova senha</a></p><p>Este link expira em 1 hora. Se não foi você, ignore esta mensagem.</p>` });
+      }
+      return json(200, { ok: true, message: "Se esse e-mail estiver cadastrado, enviaremos as instruções." });
+    }
+
+    // POST /api/reset-password
+    if (pathname === "/api/reset-password" && method === "POST") {
+      if (rateLimit("reset:" + ip, 5, 15 * 60_000)) return err(429, "Muitas tentativas. Tente mais tarde.");
+      const body = await readBody(req, 4096);
+      if (!body.token || !body.password || body.password.length < 8) return err(400, "Link ou senha inválidos.");
+      const changed = await resetPasswordWithToken(body.token, scryptHash(body.password));
+      if (!changed) return err(400, "Este link é inválido ou expirou.");
+      return json(200, { ok: true });
     }
 
     // POST /api/login
@@ -339,13 +513,14 @@ const server = http.createServer(async (req, res) => {
       const user = await getUserByEmail(body.email || "");
       if (!user || !scryptVerify(body.password || "", user.password_hash)) return err(401, "Email ou senha incorretos.");
       if (user.status !== "active") return err(403, "Conta inativa.");
+      if (EMAIL_ENABLED && !user.verified_at) return err(403, "Confirme seu e-mail antes de entrar.");
       const raw = tokenRaw();
       const hash = tokenHash(raw);
       const exp = new Date(Date.now() + 30 * 24 * 3600_000);
       await createSession(uid(), user.id, hash, exp);
       const signed = signCookie(raw);
       setSec(res, true);
-      res.setHeader("Set-Cookie", `somnia_user=${signed}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30*24*3600}`);
+      res.setHeader("Set-Cookie", `somnia_user=${signed}; Path=/; HttpOnly; SameSite=Lax${cookieSecurity}; Max-Age=${30*24*3600}`);
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
       return res.end(JSON.stringify({ ok: true, name: user.display_name }));
     }
@@ -355,7 +530,7 @@ const server = http.createServer(async (req, res) => {
       const raw = verifyCookie(cookies.somnia_user || "");
       if (raw) await revokeSession(tokenHash(raw));
       setSec(res, true);
-      res.setHeader("Set-Cookie", "somnia_user=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+      res.setHeader("Set-Cookie", `somnia_user=; Path=/; HttpOnly; SameSite=Lax${cookieSecurity}; Max-Age=0`);
       return json(200, { ok: true });
     }
 
@@ -425,10 +600,36 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify(exportData, null, 2));
     }
 
+    // POST /api/account/export-email — último mês, antes de eventual exclusão
+    if (pathname === "/api/account/export-email" && method === "POST") {
+      const session = await requireAuth(cookies);
+      if (!session) return err(401, "Autenticação necessária.");
+      if (rateLimit("export-email:" + session.uid, 2, 60 * 60_000)) return err(429, "Você já solicitou um envio recentemente.");
+      const cutoff = Date.now() - 31 * 24 * 3600_000;
+      const dreams = (await getUserDreams(session.uid, 500)).filter(d => new Date(d.created_at).getTime() >= cutoff);
+      const exportData = {
+        exportedAt: new Date().toISOString(),
+        period: "últimos 31 dias",
+        user: { email: session.email, name: session.display_name },
+        dreams: dreams.map(d => ({ date: d.date, title: d.title, text: d.text, context: d.context, is_origin: d.is_origin })),
+      };
+      const content = Buffer.from(JSON.stringify(exportData, null, 2), "utf-8").toString("base64");
+      await sendEmail({
+        to: session.email,
+        subject: "Seu arquivo da Somnia — últimos 31 dias",
+        html: "<p>Segue em anexo a cópia dos seus registros da Somnia dos últimos 31 dias.</p><p>A exclusão da conta não é automática: volte ao aplicativo e confirme somente quando estiver pronta.</p>",
+        attachments: [{ filename: "somnia-ultimos-31-dias.json", content }],
+      });
+      return json(200, { ok: true });
+    }
+
     // DELETE /api/account
     if (pathname === "/api/account" && method === "DELETE") {
       const session = await requireAuth(cookies);
       if (!session) return err(401, "Autenticação necessária.");
+      const body = await readBody(req, 4096);
+      const user = await getUserByEmail(session.email);
+      if (!user || !scryptVerify(body.password || "", user.password_hash)) return err(403, "Senha incorreta. A conta não foi excluída.");
       if (pool) {
         await pool.query("DELETE FROM readings WHERE user_id=$1", [session.uid]);
         await pool.query("DELETE FROM dreams WHERE user_id=$1", [session.uid]);
@@ -443,7 +644,7 @@ const server = http.createServer(async (req, res) => {
         writeDb(db);
       }
       setSec(res, true);
-      res.setHeader("Set-Cookie", "somnia_user=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+      res.setHeader("Set-Cookie", `somnia_user=; Path=/; HttpOnly; SameSite=Lax${cookieSecurity}; Max-Age=0`);
       return json(200, { ok: true });
     }
 
