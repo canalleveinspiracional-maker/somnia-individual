@@ -48,6 +48,16 @@ textarea {
   min-height: 100vh;
 }
 
+#auth-screen {
+  grid-column: 1 / -1;
+}
+
+#main-screen {
+  grid-column: 1 / -1;
+  display: flex;
+  min-height: 100vh;
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -62,6 +72,9 @@ textarea {
   flex-direction: column;
   gap: 18px;
   padding: 28px;
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
 }
 
 h1,
@@ -266,9 +279,14 @@ button:disabled {
 
 .reading {
   min-height: 420px;
-  white-space: pre-wrap;
-  line-height: 1.55;
+  line-height: 1.65;
+  font-size: 15px;
 }
+
+.reading p { margin: 0 0 14px; }
+.reading h3 { margin: 20px 0 8px; font-size: 15px; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; font-weight: 800; }
+.reading h2 { margin: 20px 0 8px; font-size: 17px; }
+.reading strong { font-weight: 700; }
 
 h3 {
   margin: 8px 0 0;

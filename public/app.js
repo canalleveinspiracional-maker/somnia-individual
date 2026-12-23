@@ -2,6 +2,26 @@ let state = { user: null, dreams: [], currentDream: null };
 
 function escapeHtml(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 
+function renderMarkdown(raw) {
+  if (!raw) return "";
+  let s = escapeHtml(raw);
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  s = s.replace(/^#{3}\s+(.+)$/gm, "<h3>$1</h3>");
+  s = s.replace(/^#{2}\s+(.+)$/gm, "<h3>$1</h3>");
+  s = s.replace(/^#{1}\s+(.+)$/gm, "<h3>$1</h3>");
+  s = s.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g,"<br>")}</p>`).join("");
+  return s;
+}
+
+function fmtDate(raw) {
+  if (!raw) return "";
+  try {
+    const d = new Date(raw.length === 10 ? raw + "T12:00:00" : raw);
+    return d.toLocaleDateString("pt-BR", { day:"2-digit", month:"short", year:"numeric" });
+  } catch { return raw.slice(0,10); }
+}
+
 function toast(msg, error=false) {
   const el = document.getElementById("toast");
   el.textContent = msg; el.className = "toast" + (error ? " error" : "");
@@ -33,7 +53,7 @@ function renderDreamList() {
   const list = document.getElementById("dreamList");
   list.innerHTML = state.dreams.map(d =>
     `<div class="item" data-id="${escapeHtml(d.id)}" style="cursor:pointer">
-      <header><strong>${escapeHtml(d.title || "Sem título")}</strong><time>${d.date || d.created_at?.slice(0,10) || ""}</time></header>
+      <header><strong>${escapeHtml(d.title || "Sonho")}</strong><time>${fmtDate(d.date || d.created_at)}</time></header>
      </div>`
   ).join("");
   list.querySelectorAll("[data-id]").forEach(el => el.addEventListener("click", () => openDream(el.dataset.id)));
@@ -50,7 +70,7 @@ async function openDream(id) {
   document.getElementById("dream-form-panel").style.display = "none";
   try {
     const r = await api("GET", `/api/dreams/${id}/reading`);
-    document.getElementById("readingContent").textContent = r.interpretation;
+    document.getElementById("readingContent").innerHTML = renderMarkdown(r.interpretation);
   } catch {
     document.getElementById("readingContent").innerHTML = `<button id="genBtn">Gerar reflexão</button>`;
     document.getElementById("genBtn").onclick = () => generateReading(id);
@@ -63,7 +83,7 @@ async function generateReading(id) {
   content.style.display = "none"; loading.style.display = "block";
   try {
     const r = await api("POST", `/api/dreams/${id}/read`, {});
-    content.textContent = r.interpretation;
+    content.innerHTML = renderMarkdown(r.interpretation);
   } catch (e) { toast(e.message, true); content.textContent = "Não foi possível gerar a reflexão."; }
   finally { content.style.display = "block"; loading.style.display = "none"; }
 }
