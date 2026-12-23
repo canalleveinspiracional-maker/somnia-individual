@@ -28,9 +28,8 @@ if (IS_PROD) {
   if (!DATABASE_URL) throw new Error("Missing DATABASE_URL");
   if (!OPENAI_API_KEY) throw new Error("Missing OPENAI_API_KEY");
   if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error("Missing SOMNIA_SESSION_SECRET (min 32 chars)");
-  // Email optional for beta; warn but do not throw if Resend is not configured.
-  if (!EMAIL_ENABLED) console.warn("[warn] RESEND_API_KEY/EMAIL_FROM not set; e-mail flows disabled.");
-  if (APP_URL && !APP_URL.startsWith("https://")) console.warn("[warn] APP_URL is not HTTPS:", APP_URL);
+  if (!EMAIL_ENABLED) throw new Error("Missing RESEND_API_KEY or EMAIL_FROM");
+  if (!APP_URL.startsWith("https://")) throw new Error("APP_URL must use https in production");
   if (SIMULATED) throw new Error("Simulated mode not allowed in production");
 }
 
@@ -145,11 +144,12 @@ async function initPostgres() {
     CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_auth_tokens_hash ON auth_tokens(token_hash);
   `);
-  // Add verified_at to existing tables that predate this column.
+  // Idempotent: add verified_at to tables created before this feature shipped.
   await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ");
-  // One-time backfill: mark only pre-existing accounts as verified so they aren't locked out.
+  // Backfill runs exactly once; marks only pre-existing accounts as verified.
   const migration = await pool.query("INSERT INTO schema_migrations(id) VALUES('email-verification-v1') ON CONFLICT DO NOTHING RETURNING id");
   if (migration.rowCount) {
+    // Accounts that existed before this migration auto-verified; new ones must confirm.
     await pool.query("UPDATE users SET verified_at=COALESCE(verified_at,created_at) WHERE created_at < NOW()");
   }
 }
@@ -235,14 +235,27 @@ async function resetPasswordWithToken(raw, passwordHash) {
   } finally { client.release(); }
 }
 
+// Email intercept: used only in test/dev; never set in production.
+const EMAIL_INTERCEPT = process.env.SOMNIA_EMAIL_INTERCEPT === "1" && !IS_PROD;
+const _interceptedEmails = [];
+
 async function sendEmail({ to, subject, html, attachments=[] }) {
   if (!EMAIL_ENABLED) return { simulated: true };
+  if (EMAIL_INTERCEPT) {
+    _interceptedEmails.push({ to, subject, html, attachments, sentAt: new Date().toISOString() });
+    return { intercepted: true };
+  }
+  const signal = AbortSignal.timeout(10000);
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
     body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html, attachments }),
+    signal,
   });
-  if (!response.ok) throw new Error(`resend_error_${response.status}`);
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(`resend_error_${response.status}: ${body.slice(0, 200)}`);
+  }
   return response.json();
 }
 async function createSession(id, userId, tokenHash, expiresAt) {
@@ -405,7 +418,7 @@ const server = http.createServer(async (req, res) => {
     // Reject browser writes initiated by a different origin.
     if (IS_PROD && !["GET", "HEAD", "OPTIONS"].includes(method)) {
       const origin = req.headers.origin;
-      if (origin !== undefined && origin !== new URL(APP_URL).origin) return err(403, "Origem não permitida.");
+      if (origin !== new URL(APP_URL).origin) return err(403, "Origem não permitida.");
     }
 
     // Static files
@@ -419,6 +432,11 @@ const server = http.createServer(async (req, res) => {
         return res.end(fs.readFileSync(abs));
       }
       return err(404, "Not found");
+    }
+
+    // Test-only: retrieve intercepted emails (only when SOMNIA_EMAIL_INTERCEPT=1 and not production)
+    if (pathname === "/api/_test/emails" && method === "GET" && EMAIL_INTERCEPT) {
+      return json(200, { emails: _interceptedEmails });
     }
 
     // Health check
@@ -631,10 +649,19 @@ const server = http.createServer(async (req, res) => {
       const user = await getUserByEmail(session.email);
       if (!user || !scryptVerify(body.password || "", user.password_hash)) return err(403, "Senha incorreta. A conta não foi excluída.");
       if (pool) {
-        await pool.query("DELETE FROM readings WHERE user_id=$1", [session.uid]);
-        await pool.query("DELETE FROM dreams WHERE user_id=$1", [session.uid]);
-        await pool.query("DELETE FROM user_sessions WHERE user_id=$1", [session.uid]);
-        await pool.query("DELETE FROM users WHERE id=$1", [session.uid]);
+        const pgClient = await pool.connect();
+        try {
+          await pgClient.query("BEGIN");
+          await pgClient.query("DELETE FROM readings WHERE user_id=$1", [session.uid]);
+          await pgClient.query("DELETE FROM auth_tokens WHERE user_id=$1", [session.uid]);
+          await pgClient.query("DELETE FROM dreams WHERE user_id=$1", [session.uid]);
+          await pgClient.query("DELETE FROM user_sessions WHERE user_id=$1", [session.uid]);
+          await pgClient.query("DELETE FROM users WHERE id=$1", [session.uid]);
+          await pgClient.query("COMMIT");
+        } catch (delErr) {
+          await pgClient.query("ROLLBACK");
+          throw delErr;
+        } finally { pgClient.release(); }
       } else {
         const db = readDb();
         db.readings = db.readings.filter(r => r.user_id !== session.uid);
