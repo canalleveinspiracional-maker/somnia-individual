@@ -321,19 +321,29 @@ const SYSTEM_PROMPT = fs.readFileSync(path.join(__dirname, "prompts", "system_in
 const BASE_PROMPT   = fs.readFileSync(path.join(__dirname, "prompts", "base_teorica.md"), "utf-8");
 
 async function callOpenAI(messages) {
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + OPENAI_API_KEY },
-    body: JSON.stringify({ model: MODEL, messages, max_tokens: 3500 }),
-  });
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 90_000);
+  let res;
+  try {
+    res = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + OPENAI_API_KEY },
+      body: JSON.stringify({ model: MODEL, input: messages, max_output_tokens: 3500 }),
+    });
+  } finally {
+    clearTimeout(tid);
+  }
+  if (res.status === 429) throw new Error("openai_rate_limit");
+  if (res.status >= 500) throw new Error("openai_server_error_" + res.status);
   if (!res.ok) throw new Error("openai_error_" + res.status);
   return res.json();
 }
 
 function simulateReading(dreamText) {
   return {
-    choices: [{ message: { content: "[SIMULADO] Observação: você relatou um sonho. Hipóteses: pode haver conexão com seu momento atual. Investigação: o que esses elementos significam para você?" } }],
-    usage: { prompt_tokens: dreamText.length, completion_tokens: 80, total_tokens: dreamText.length + 80 },
+    output: [{ type: "message", content: [{ type: "output_text", text: "[SIMULADO] Observação: você relatou um sonho. Hipóteses: pode haver conexão com seu momento atual. Investigação: o que esses elementos significam para você?" }] }],
+    usage: { input_tokens: dreamText.length, output_tokens: 80, total_tokens: dreamText.length + 80 },
     model: "simulated",
   };
 }
@@ -345,8 +355,8 @@ async function generateReading(user, dream, history) {
     { role: "user", content: `Nome da usuária: ${firstName}\n\nSonho atual (analise isoladamente):\n${dream.text}\n\nContexto ao acordar: ${dream.context || "não informado"}\nEmoções relatadas: ${dream.emotions || "não informadas"}` },
   ];
   const data = SIMULATED ? simulateReading(dream.text) : await callOpenAI(messages);
-  const interpretation = data.choices[0].message.content;
-  const usage = { input_tokens: data.usage.prompt_tokens, output_tokens: data.usage.completion_tokens, total_tokens: data.usage.total_tokens };
+  const interpretation = data.output[0].content[0].text;
+  const usage = { input_tokens: data.usage.input_tokens, output_tokens: data.usage.output_tokens, total_tokens: data.usage.total_tokens };
   const costUsd = SIMULATED ? 0 : ((usage.input_tokens * 0.15 + usage.output_tokens * 0.6) / 1_000_000);
   return { interpretation, usage, costUsd, mode: SIMULATED ? "simulated" : "openai", model: data.model || MODEL };
 }

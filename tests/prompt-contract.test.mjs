@@ -29,6 +29,8 @@ test("primeira leitura não recebe histórico de outros sonhos", () => {
   assert.match(server, /Sonho atual \(analise isoladamente\)/);
 });
 
-test("modelo tem espaço suficiente para leitura aprofundada", () => {
-  assert.match(server, /max_tokens: 3500/);
+test("usa Responses API e tem espaço suficiente para leitura aprofundada", () => {
+  assert.match(server, /v1\/responses/);
+  assert.match(server, /max_output_tokens: 3500/);
+  assert.match(server, /output\[0\]\.content\[0\]\.text/);
 });
